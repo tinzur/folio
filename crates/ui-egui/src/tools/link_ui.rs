@@ -363,15 +363,24 @@ pub(crate) fn edit_for(d: &LinkDraft) -> Edit {
         None => Edit::AddLink {
             page: d.page,
             rect: d.rect,
-            action: if d.web { LinkAction::Uri(d.url.trim().to_string()) } else { LinkAction::Page { page: d.target.saturating_sub(1), zoom: LinkZoom::Inherit } },
+            action: if d.web {
+                LinkAction::Uri(d.url.trim().to_string())
+            } else {
+                LinkAction::Page { page: d.target.saturating_sub(1), zoom: LinkZoom::Inherit }
+            },
             style: d.style,
         },
         Some(index) => Edit::SetLink {
             page: d.page,
             index,
             rect: None,
-            action: (!d.preserve_action)
-                .then(|| if d.web { LinkAction::Uri(d.url.trim().to_string()) } else { LinkAction::Page { page: d.target.saturating_sub(1), zoom: LinkZoom::Inherit } }),
+            action: (!d.preserve_action).then(|| {
+                if d.web {
+                    LinkAction::Uri(d.url.trim().to_string())
+                } else {
+                    LinkAction::Page { page: d.target.saturating_sub(1), zoom: LinkZoom::Inherit }
+                }
+            }),
             style: Some(d.style),
         },
     }

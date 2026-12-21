@@ -43,9 +43,9 @@ mod pictures;
 pub mod print_raster;
 pub mod printcheck;
 mod protection;
+pub mod scan_clean;
 mod scan_colours;
 mod scan_fields;
-pub mod scan_clean;
 mod session;
 pub mod signature_image;
 pub mod signature_scan;
@@ -97,7 +97,9 @@ pub use pdfcraft_forms::{
 };
 
 pub use pdfcraft_a11y as a11y;
-pub use pdfcraft_edit::{Backdrop, BlockKey, BlockStyle, PageImage, PrinterMarks, RangeStyle, TextBlock, TextLine, block_overlapping, first_undrawable};
+pub use pdfcraft_edit::{
+    Backdrop, BlockKey, BlockStyle, PageImage, PrinterMarks, RangeStyle, TextBlock, TextLine, block_overlapping, first_undrawable,
+};
 pub use pdfcraft_measure as measure;
 pub use pdfcraft_xfa::Report as XfaLayout;
 

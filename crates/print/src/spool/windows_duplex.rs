@@ -3,7 +3,9 @@
 
 use std::borrow::Cow;
 
-use super::{Duplex, Job, two_sided};
+#[cfg(windows)]
+use super::two_sided;
+use super::{Duplex, Job};
 use crate::PrintError;
 
 /// Preserve an explicit duplex choice by borrowing `job` without calling `read`.

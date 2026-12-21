@@ -149,7 +149,7 @@ fn values(doc: &Document) -> Vec<(String, Vec<String>)> {
 fn a_replace_text_pair_survives_an_xfdf_round_trip() {
     let mut src = blank();
     let quads = [[100.0, 720.0, 200.0, 720.0, 100.0, 706.0, 200.0, 706.0]];
-    let style = Style { color: [0.89, 0.13, 0.13], opacity: 1.0, width: 1.0, fill: None };
+    let style = Style { color: [0.89, 0.13, 0.13], opacity: 1.0, width: 1.0, fill: None, ..Style::default() };
     let meta = |id: &str| Meta { date: Some("D:20261001120000Z".into()), id: id.into() };
     add_text_replacement(
         &mut src,
@@ -169,8 +169,8 @@ fn a_replace_text_pair_survives_an_xfdf_round_trip() {
 
     let xfdf = export_xfdf(&src, true, false, "a.pdf");
     assert!(xfdf.contains("name=\"strike\"") && xfdf.contains("name=\"caret\""), "each gets its own name: {xfdf}");
-    assert!(xfdf.contains("inreplyto=\"strike\""), "the caret replies to the strikeout: {xfdf}");
-    assert!(!xfdf.contains("inreplyto=\"caret\""), "never a reply to itself");
+    assert!(xfdf.contains("inreplyto=\"caret\"") && xfdf.contains("replyType=\"Group\""), "the strikeout groups with the caret: {xfdf}");
+    assert!(!xfdf.contains("inreplyto=\"strike\""), "never a self-group or inverted reply");
 
     let mut dst = blank();
     let r = import(&mut dst, xfdf.as_bytes()).unwrap();

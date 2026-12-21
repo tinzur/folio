@@ -169,7 +169,9 @@ impl PdfCraftApp {
                 view.text_background.committed(&edit);
                 if let Some(page) = comment_page(&edit).or_else(|| content_page(&edit)) {
                     // Comment and content edits change one page: keep every other raster.
-                    view.page_changed(page);
+                    for v in self.views.iter_mut().filter(|v| v.id == id) {
+                        v.page_changed(page);
+                    }
                 } else if let Some(form_before) = form_before
                     && doc.info.pages.len() == page_count_before
                     && doc.xfa.is_some() == had_xfa
@@ -177,13 +179,18 @@ impl PdfCraftApp {
                     && is_form_edit(&edit)
                 {
                     let (changed_pages, unbaked) = form_edit_pages(&form_before, &doc.form);
-                    view.forms.unbaked.extend(unbaked);
-                    for page in changed_pages {
-                        view.page_changed(page);
+                    for v in self.views.iter_mut().filter(|v| v.id == id) {
+                        v.forms.unbaked.extend(unbaked.iter().cloned());
+                        for page in &changed_pages {
+                            v.page_changed(*page);
+                        }
                     }
                 } else {
-                    view.document_changed(info);
+                    for v in self.views.iter_mut().filter(|v| v.id == id) {
+                        v.document_changed(info);
+                    }
                 }
+                let view = &mut self.views[i];
                 if matches!(edit, Edit::AddAnnotation(_)) {
                     view.comments.comment_added();
                 }
@@ -328,10 +335,14 @@ impl PdfCraftApp {
         let result = if undo { self.session.undo(id) } else { self.session.redo(id) };
         match result {
             Ok(label) => {
+                if let Some(info) = self.session.get(id).map(|d| d.info.clone()) {
+                    for v in self.views.iter_mut().filter(|v| v.id == id) {
+                        v.document_changed(&info);
+                    }
+                }
                 if let Some(doc) = self.session.get(id)
                     && let Some(view) = self.views.get_mut(i)
                 {
-                    view.document_changed(&doc.info);
                     view.picked_image = None;
                     if let Some((page, target, ambiguous_before)) = target_image {
                         let page_images = doc.page_images(page);
@@ -522,16 +533,20 @@ impl PdfCraftApp {
             let turn = done.turns.rem_euclid(360);
             if turn == 0 { Ok(1) } else { self.session.apply(id, Edit::RotatePages { pages: vec![done.page], degrees: turn }).map(|()| 2) }
         });
-        if let (Some(doc), Some(view)) = (self.session.get(id), self.views.get_mut(i)) {
-            view.document_changed(&doc.info);
-            if let Some(d) = view.camera_done.as_mut() {
-                match result {
-                    Ok(steps) => {
-                        d.applied = (d.look, d.level);
-                        d.steps = steps;
-                    }
-                    Err(_) => (d.look, d.level) = d.applied,
+        if let Some(info) = self.session.get(id).map(|d| d.info.clone()) {
+            for v in self.views.iter_mut().filter(|v| v.id == id) {
+                v.document_changed(&info);
+            }
+        }
+        if let Some(view) = self.views.get_mut(i)
+            && let Some(d) = view.camera_done.as_mut()
+        {
+            match result {
+                Ok(steps) => {
+                    d.applied = (d.look, d.level);
+                    d.steps = steps;
                 }
+                Err(_) => (d.look, d.level) = d.applied,
             }
         }
         if let Err(e) = result {
@@ -566,8 +581,12 @@ impl PdfCraftApp {
         match self.session.enhance_camera_page_at(id, q.page, corners, look, level) {
             Ok(()) => {
                 // The tool stays open with the clean-up slider, rotate, crop and organize.
-                if let (Some(doc), Some(view)) = (self.session.get(id), self.views.get_mut(i)) {
-                    view.document_changed(&doc.info);
+                if let Some(info) = self.session.get(id).map(|d| d.info.clone()) {
+                    for v in self.views.iter_mut().filter(|v| v.id == id) {
+                        v.document_changed(&info);
+                    }
+                }
+                if let Some(view) = self.views.get_mut(i) {
                     view.camera = None;
                     view.camera_done =
                         Some(crate::camera_ui::CameraDone { page: q.page, corners, look, level, applied: (look, level), turns: 0, steps: 1 });
@@ -713,48 +732,54 @@ impl PdfCraftApp {
         false
     }
 
-    /// [`Self::commit_form_typing`] for document `id`, which may not be the active tab (a save
-    /// panel answering later, Close All). If its tab has typing or a queued edit, the tab is
-    /// brought forward first, so the commit and any field scripts act on that document.
+    /// [`Self::commit_form_typing`] for every tab showing document `id` (a save panel answering
+    /// later, Close All, or saving from one tab while another shared tab has typing). If a tab
+    /// has typing or a queued edit, that tab is brought forward first so the commit and any field
+    /// scripts act on that document.
     pub(crate) fn commit_typing_in(&mut self, id: pdfcraft_engine::DocId) -> bool {
-        let Some(i) = self.views.iter().position(|v| v.id == id) else { return true };
-        // Added text the standard fonts can't draw can't be saved: show it rather than drop it.
-        // Its page is brought into view, so the text, the warning and Discard are on screen.
-        let blocked = self.views.get_mut(i).and_then(|v| {
-            let c = v.content.blocked()?;
-            v.content.hold_blocked();
-            if let Some(page) = v.content.draft.as_ref().map(|d| d.page) {
-                v.go_to_page(page);
+        let view_ids: Vec<crate::ViewId> = self.views.iter().filter(|v| v.id == id).map(|v| v.view_id).collect();
+        for vid in view_ids {
+            let Some(i) = self.views.iter().position(|v| v.view_id == vid) else { continue };
+            // Added text the standard fonts can't draw can't be saved: show it rather than drop it.
+            // Its page is brought into view, so the text, the warning and Discard are on screen.
+            let blocked = self.views.get_mut(i).and_then(|v| {
+                let c = v.content.blocked()?;
+                v.content.hold_blocked();
+                if let Some(page) = v.content.draft.as_ref().map(|d| d.page) {
+                    v.go_to_page(page);
+                }
+                Some(c)
+            });
+            if let Some(c) = blocked {
+                self.active = Some(i);
+                self.notify(crate::content_ui::undrawable_message(c));
+                return false;
             }
-            Some(c)
-        });
-        if let Some(c) = blocked {
-            self.active = Some(i);
-            self.notify(crate::content_ui::undrawable_message(c));
-            return false;
-        }
-        let typing = self.views.get(i).is_some_and(|v| {
-            v.pending_edit.is_some()
-                || v.forms.focus.is_some()
-                || v.content.draft.is_some()
-                || v.line_editor.as_ref().is_some_and(|ed| ed.has_changes())
-                || v.fill_text.as_ref().is_some_and(|t| !t.text.trim().is_empty())
-        });
-        if self.active != Some(i) {
+            let typing = self.views.get(i).is_some_and(|v| {
+                v.pending_edit.is_some()
+                    || v.forms.focus.is_some()
+                    || v.content.draft.is_some()
+                    || v.line_editor.as_ref().is_some_and(|ed| ed.has_changes())
+                    || v.fill_text.as_ref().is_some_and(|t| !t.text.trim().is_empty())
+            });
             if !typing {
-                return true;
+                continue;
             }
             self.active = Some(i);
+            if !(self.commit_form_typing() && self.commit_open_fill_text(vid) && self.commit_open_text_edits(vid)) {
+                return false;
+            }
         }
-        self.commit_form_typing() && self.commit_open_fill_text(id) && self.commit_open_text_edits(id)
+        true
     }
 
     /// The Edit a PDF ▸ Text boxes (new text, and a paragraph open for editing) commit on
     /// click-away. Save does that first, so the typed text is in the file instead of being left
     /// open on the screen (#3496).
-    fn commit_open_text_edits(&mut self, id: pdfcraft_engine::DocId) -> bool {
-        let Some(doc) = self.session.get(id) else { return true };
-        let Some(view) = self.views.iter_mut().find(|v| v.id == id) else { return true };
+    fn commit_open_text_edits(&mut self, vid: crate::ViewId) -> bool {
+        let Some(doc_id) = self.views.iter().find(|v| v.view_id == vid).map(|v| v.id) else { return true };
+        let Some(doc) = self.session.get(doc_id) else { return true };
+        let Some(view) = self.views.iter_mut().find(|v| v.view_id == vid) else { return true };
         // Both are taken out of the view before either edit runs, so keep what is needed to put
         // back whichever one the document refuses: typed text must not be lost.
         let (draft, select_added, editor) = (view.content.draft.clone(), view.content.select_added, view.line_editor.clone());
@@ -762,7 +787,7 @@ impl PdfCraftApp {
         let paragraph = view.line_editor.take_if(|ed| ed.has_changes()).and_then(crate::edit_text_ui::finished_edit);
         let added_ok = added.is_none_or(|edit| self.apply_edit(edit));
         let paragraph_ok = paragraph.is_none_or(|edit| self.apply_edit(edit));
-        if let Some(view) = self.views.iter_mut().find(|v| v.id == id) {
+        if let Some(view) = self.views.iter_mut().find(|v| v.view_id == vid) {
             if !added_ok {
                 (view.content.draft, view.content.select_added) = (draft, select_added);
             }
@@ -775,8 +800,9 @@ impl PdfCraftApp {
 
     /// The Fill & Sign type box commits on click-away. Save does that first, so the text is in
     /// the file (and can be flattened) instead of being left on the screen.
-    fn commit_open_fill_text(&mut self, id: pdfcraft_engine::DocId) -> bool {
-        let Some(i) = self.views.iter().position(|v| v.id == id) else { return true };
+    fn commit_open_fill_text(&mut self, vid: crate::ViewId) -> bool {
+        let Some(i) = self.views.iter().position(|v| v.view_id == vid) else { return true };
+        let id = self.views[i].id;
         let Some(tb) = self.views[i].fill_text.clone() else { return true };
         let text = tb.text.trim().to_string();
         if text.is_empty() {
@@ -810,26 +836,30 @@ impl PdfCraftApp {
             return false;
         }
         let after = self.session.get(id).map(|d| d.edit_generation());
-        if before != after
-            && let Some(doc) = self.session.get(id)
-            && let Some(view) = self.views.iter_mut().find(|v| v.id == id)
-        {
-            view.document_changed(&doc.info);
+        if before != after {
+            self.sync_views_for_doc(id, false);
         }
         true
+    }
+
+    /// Whether tab `index` has uncommitted view-local typing or a queued edit not yet applied to
+    /// the document model.
+    pub(crate) fn view_has_unsaved_draft(&self, index: usize) -> bool {
+        let Some(v) = self.views.get(index) else { return false };
+        let Some(doc) = self.session.get(v.id) else { return false };
+        v.pending_edit.is_some()
+            || v.content.blocked().is_some()
+            || v.forms.focus.as_ref().is_some_and(|f| crate::forms_ui::draft_edit(f, &doc.form).is_some())
+            || v.fill_text.as_ref().is_some_and(|t| !t.text.trim().is_empty())
+            || new_text_typed(v)
+            || v.line_editor.as_ref().map_or_else(|| false, |ed| ed.has_unsaved_text())
     }
 
     /// Whether tab `index` has work that isn't saved: edits, or form typing not committed yet.
     pub(crate) fn has_unsaved_work(&self, index: usize) -> bool {
         let Some(v) = self.views.get(index) else { return false };
         let Some(doc) = self.session.get(v.id) else { return false };
-        doc.dirty
-            || v.pending_edit.is_some()
-            || v.content.blocked().is_some()
-            || v.forms.focus.as_ref().is_some_and(|f| crate::forms_ui::draft_edit(f, &doc.form).is_some())
-            || v.fill_text.as_ref().is_some_and(|t| !t.text.trim().is_empty())
-            || new_text_typed(v)
-            || v.line_editor.as_ref().map_or_else(|| false, |ed| ed.has_unsaved_text())
+        doc.dirty || self.view_has_unsaved_draft(index)
     }
 }
 
@@ -1303,7 +1333,7 @@ mod attention_tests {
         }
         // a.pdf was answered with Save while quitting. While that save is pending, the user closes
         // c.pdf's tab, and its question opens in front.
-        let c = app.views[2].id;
+        let c = app.views[2].view_id;
         app.close_request = Some(CloseRequest::Tab(c));
         assert!(attend(&mut app, &ctx, true).is_empty());
         // a.pdf's save finishes once the user has gone to another app.

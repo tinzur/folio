@@ -837,17 +837,25 @@ impl PdfCraftApp {
         if index >= self.views.len() {
             return;
         }
-        self.remember_view(index);
-        let id = self.views.remove(index).id;
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(path) = self.session.get(id).and_then(|d| d.path.clone()) {
-            if self.closed_tabs.len() == 10 {
-                self.closed_tabs.remove(0);
-            }
-            self.closed_tabs.push(path);
+        let id = self.views[index].id;
+        // Remember where the reader left off when closing the last tab for this document.
+        let still_open_before_close = self.views.iter().filter(|v| v.id == id).count() > 1;
+        if !still_open_before_close {
+            self.remember_view(index);
         }
-        self.forget_recovery(id);
-        self.session.close(id);
+        self.views.remove(index);
+        let shared = self.views.iter().any(|v| v.id == id);
+        if !shared {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(path) = self.session.get(id).and_then(|d| d.path.clone()) {
+                if self.closed_tabs.len() == 10 {
+                    self.closed_tabs.remove(0);
+                }
+                self.closed_tabs.push(path);
+            }
+            self.forget_recovery(id);
+            self.session.close(id);
+        }
         self.active = match self.active {
             _ if self.views.is_empty() => None,
             Some(a) if a > index => Some(a - 1),
@@ -856,15 +864,41 @@ impl PdfCraftApp {
         };
     }
 
-    /// Open another tab showing the document in `id`, right next to it, keeping the same page,
-    /// zoom and layout. Clean files stay linked to the same file on disk (so Save, Reveal and
-    /// disk-change watching keep working); documents with unsaved edits open as an independent
-    /// unsaved copy so nothing is silently dropped or treated as already saved.
-    pub fn duplicate_tab(&mut self, id: DocId) -> Option<DocId> {
+    /// Whether more than one open tab shares `id`.
+    pub(crate) fn doc_is_shared(&self, id: DocId) -> bool {
+        self.views.iter().filter(|v| v.id == id).count() > 1
+    }
+
+    /// Refresh every open view showing `id` after an edit or save.
+    pub(crate) fn sync_views_for_doc(&mut self, id: DocId, clear_disk_changed: bool) {
+        if let Some(info) = self.session.get(id).map(|d| d.info.clone()) {
+            for view in self.views.iter_mut().filter(|v| v.id == id) {
+                view.document_changed(&info);
+                if clear_disk_changed {
+                    view.disk_changed = false;
+                }
+            }
+        }
+    }
+
+    /// Refresh every open view showing `id` after a full reload from disk.
+    pub(crate) fn sync_views_replaced(&mut self, id: DocId) {
+        if let Some(info) = self.session.get(id).map(|d| d.info.clone()) {
+            for view in self.views.iter_mut().filter(|v| v.id == id) {
+                view.document_replaced(&info);
+            }
+        }
+    }
+
+    /// Open another tab sharing the exact same live document (`DocId`) as `source`, right next
+    /// to it, keeping its page, zoom and layout. Edits and annotations in either tab stay in sync
+    /// immediately with one Save and no duplicate memory or file conflicts.
+    pub fn duplicate_tab(&mut self, source: crate::ViewId) -> Option<crate::ViewId> {
         self.startup_superseded = true;
-        let src_idx = self.views.iter().position(|v| v.id == id)?;
+        let src_idx = self.views.iter().position(|v| v.view_id == source)?;
         let src = self.views.get(src_idx)?;
-        let (current, zoom, fit, layout, continuous, cover, rotation, show_page_gaps, hscroll_lock, highlight_fields) = (
+        let (doc_id, current, zoom, fit, layout, continuous, cover, rotation, show_page_gaps, hscroll_lock, highlight_fields, snapshot) = (
+            src.id,
             src.current,
             src.zoom,
             src.fit,
@@ -875,83 +909,46 @@ impl PdfCraftApp {
             src.show_page_gaps,
             src.hscroll_lock,
             src.highlight_fields,
+            src.snapshot.clone(),
         );
-        let (name, dirty, path, bytes, password) = {
-            let doc = self.session.get(id)?;
-            let name = doc.name.clone();
-            let dirty = doc.dirty;
-            let path = (!dirty).then(|| doc.path.clone()).flatten();
-            let password = doc.password.clone();
-            let bytes = if dirty { None } else { Some(doc.bytes.clone()) };
-            (name, dirty, path, bytes, password)
+        let mut view = {
+            let doc = self.session.get(doc_id)?;
+            DocView::new(doc_id, &doc.info, self.view_defaults)
         };
-        let bytes = match bytes {
-            Some(b) => b,
-            None => match self.session.save_bytes(id) {
-                Ok(b) => b,
-                Err(e) => {
-                    self.notify_fmt("Couldn't duplicate {name}: {e}", &[("name", &name), ("e", &e.to_string())]);
-                    return None;
-                }
-            },
-        };
-        #[cfg(not(target_arch = "wasm32"))]
-        let stamp = (!dirty && path.is_some()).then(|| self.watch.stamp_for(id)).flatten();
-        let size = bytes.len();
-        let prepared = match self.session.prepare_open(&name, path.clone(), bytes, password.as_deref()) {
-            Ok(p) => p,
-            Err(e) => {
-                self.notify_fmt("Couldn't duplicate {name}: {e}", &[("name", &name), ("e", &e.to_string())]);
-                return None;
-            }
-        };
-        let new_id = match self.finish_open(&name, path.clone(), size, prepared, true) {
-            Ok(new_id) => new_id,
-            Err(e) => {
-                self.notify_fmt("Couldn't duplicate {name}: {e}", &[("name", &name), ("e", &e)]);
-                return None;
-            }
-        };
-        #[cfg(not(target_arch = "wasm32"))]
-        if path.is_some() {
-            self.watch.known_as(new_id, stamp);
+        let new_view_id = view.view_id;
+        view.snapshot = snapshot;
+        if !self.full_screen {
+            view.set_display(layout, continuous);
+            view.set_cover(cover);
+            view.set_zoom(zoom);
+            view.set_fit(fit);
+        } else {
+            view.enter_presentation();
         }
-        if let Some(view) = self.views.iter_mut().find(|v| v.id == new_id) {
-            if !self.full_screen {
-                view.set_display(layout, continuous);
-                view.set_cover(cover);
-                view.set_zoom(zoom);
-                view.set_fit(fit);
-            }
-            view.rotation = rotation;
-            view.show_page_gaps = show_page_gaps;
-            view.hscroll_lock = hscroll_lock;
-            view.highlight_fields = highlight_fields;
-            view.go_to_page(current);
-            view.back.clear();
-            view.forward.clear();
-        }
-        if let Some(last) = self.views.iter().position(|v| v.id == new_id) {
-            let target = (src_idx + 1).min(self.views.len().saturating_sub(1));
-            self.move_tab(last, target);
-        }
-        if dirty {
-            self.notify_tr("Opened an unsaved copy of the document");
-        }
-        Some(new_id)
+        view.rotation = rotation;
+        view.show_page_gaps = show_page_gaps;
+        view.hscroll_lock = hscroll_lock;
+        view.highlight_fields = highlight_fields;
+        view.go_to_page(current);
+        view.back.clear();
+        view.forward.clear();
+        let insert_at = (src_idx + 1).min(self.views.len());
+        self.views.insert(insert_at, view);
+        self.active = Some(insert_at);
+        Some(new_view_id)
     }
 
-    /// Moves the tab at `from` so it sits at `to` (#1537). The same document stays active
+    /// Moves the tab at `from` so it sits at `to` (#1537). The same tab stays active
     /// wherever it lands; an index out of range changes nothing.
     pub fn move_tab(&mut self, from: usize, to: usize) {
         if from >= self.views.len() || to >= self.views.len() || from == to {
             return;
         }
-        let active = self.active_ids().map(|(_, id)| id);
+        let active_vid = self.active.and_then(|i| self.views.get(i)).map(|v| v.view_id);
         let view = self.views.remove(from);
         self.views.insert(to, view);
-        if let Some(id) = active {
-            self.active = self.views.iter().position(|v| v.id == id);
+        if let Some(vid) = active_vid {
+            self.active = self.views.iter().position(|v| v.view_id == vid);
         }
     }
 }

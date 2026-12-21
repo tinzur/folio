@@ -210,12 +210,12 @@ pub fn tab_strip(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 if overflow && arrow(ui, "chevron-left", offset > 0.5, tl!("Scroll tabs left")) {
                     scroll_to = Some((offset - (TAB_MIN_WIDTH + gap)).max(0.0));
                 }
-                // Keyed by document, not index: a tab dragged past the active one moves it without
-                // the strip jumping to it.
-                let state = (app.active_ids().map(|(_, id)| id), app.views.len(), app.combine_showing());
+                // Keyed by view, not index or document: dragging a tab (including a shared view)
+                // keeps the strip anchored without jumping.
+                let state = (app.active.and_then(|i| app.views.get(i)).map(|v| v.view_id), app.views.len(), app.combine_showing());
                 let changed = ui.data_mut(|data| {
                     let id = ui.scope_id().with("active_tab");
-                    let changed = data.get_temp::<(Option<pdfcraft_engine::DocId>, usize, bool)>(id) != Some(state);
+                    let changed = data.get_temp::<(Option<crate::ViewId>, usize, bool)>(id) != Some(state);
                     data.insert_temp(id, state);
                     changed
                 });
@@ -244,7 +244,7 @@ pub fn tab_strip(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                                 let response = tab(
                                     ui,
                                     TabSpec {
-                                        id: ui.scope_id().with(("document-tab", app.views[i].id)),
+                                        id: ui.scope_id().with(("document-tab", app.views[i].view_id)),
                                         theme: &t,
                                         icon: "file-text",
                                         name: &name,
@@ -255,7 +255,7 @@ pub fn tab_strip(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                                         cap,
                                         height: tab_h,
                                         draggable: true,
-                                        grouped: app.split.is_some_and(|s| s.left == app.views[i].id || s.right == app.views[i].id),
+                                        grouped: app.split.is_some_and(|s| s.left == app.views[i].view_id || s.right == app.views[i].view_id),
                                     },
                                     &mut close,
                                 );
@@ -266,15 +266,16 @@ pub fn tab_strip(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                                 if changed && app.active == Some(i) && !app.combine_showing() {
                                     response.scroll_to_me(Some(Align::Center));
                                 }
+                                let vid = app.views[i].view_id;
                                 let id = app.views[i].id;
                                 let reveal = cfg!(not(target_arch = "wasm32")) && doc.path.is_some();
                                 response.context_menu(|ui| {
                                     if ui.button(tl!("Duplicate Tab")).clicked() {
-                                        action = Some(crate::tab_context::Action::Duplicate(id));
+                                        action = Some(crate::tab_context::Action::Duplicate(vid));
                                         ui.close();
                                     }
                                     if ui.button(tl!("Close Tab")).clicked() {
-                                        action = Some(crate::tab_context::Action::Close(id));
+                                        action = Some(crate::tab_context::Action::Close(vid));
                                         ui.close();
                                     }
                                     if ui.add_enabled(!app.closed_tabs.is_empty(), egui::Button::new(tl!("Reopen Closed Tab"))).clicked() {
@@ -322,7 +323,7 @@ pub fn tab_strip(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                             if let Some(i) = close
                                 && let Some(view) = app.views.get(i)
                             {
-                                action.get_or_insert(crate::tab_context::Action::Close(view.id));
+                                action.get_or_insert(crate::tab_context::Action::Close(view.view_id));
                             }
                             if let Some(action) = action {
                                 app.tab_action(action);
@@ -473,7 +474,7 @@ fn open_button(app: &mut PdfCraftApp, ui: &mut egui::Ui, tab_h: f32) {
                 let item_btn = ui.add(
                     egui::Button::new(egui::RichText::new(name).font(theme::regular(12.0))).frame(false).wrap_mode(egui::TextWrapMode::Truncate),
                 );
-                let open_id = app.tab_showing(&r.path).and_then(|i| app.views.get(i)).map(|v| v.id);
+                let open_id = app.tab_showing(&r.path).and_then(|i| app.views.get(i)).map(|v| v.view_id);
                 egui::Popup::context_menu(&item_btn).id(item_btn.id.with("tab_recent_ctx")).show(|ui| {
                     if let Some(id) = open_id
                         && ui.button(tl!("Open in New Tab")).clicked()

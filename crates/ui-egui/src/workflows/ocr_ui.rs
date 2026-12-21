@@ -502,11 +502,7 @@ impl PdfCraftApp {
         let skipped = found.len() - read;
         match self.session.apply_ocr(doc, &found) {
             Ok(words) => {
-                if let Some(info) = self.session.get(doc).map(|d| d.info.clone())
-                    && let Some(view) = self.views.iter_mut().find(|v| v.id == doc)
-                {
-                    view.document_changed(&info);
-                }
+                self.sync_views_for_doc(doc, false);
                 // An automatic run that found nothing (a page that has text of its own) says nothing.
                 if automatic && words == 0 {
                     return;

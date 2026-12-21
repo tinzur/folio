@@ -250,7 +250,7 @@ impl PdfCraftApp {
                 crate::SplitSide::Left => s.left,
                 crate::SplitSide::Right => s.right,
             });
-            self.active = focus.and_then(|id| self.views.iter().position(|v| v.id == id)).or_else(|| self.views.len().checked_sub(1));
+            self.active = focus.and_then(|vid| self.views.iter().position(|v| v.view_id == vid)).or_else(|| self.views.len().checked_sub(1));
         }
     }
 

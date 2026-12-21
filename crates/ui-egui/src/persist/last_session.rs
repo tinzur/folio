@@ -84,8 +84,8 @@ impl PdfCraftApp {
             let files = self.views.iter().filter_map(|v| Some(SessionFile { path: path(v)?, page: v.current })).take(MAX_FILES).collect();
             let active = self.active.and_then(|i| self.views.get(i)).and_then(path);
             let split = self.split.or(self.split_saved).and_then(|s| {
-                let left_v = self.views.iter().find(|v| v.id == s.left)?;
-                let right_v = self.views.iter().find(|v| v.id == s.right)?;
+                let left_v = self.views.iter().find(|v| v.view_id == s.left)?;
+                let right_v = self.views.iter().find(|v| v.view_id == s.right)?;
                 let left = path(left_v)?;
                 let right = path(right_v)?;
                 Some(SplitSession { left, right, ratio: s.ratio, scroll_lock: s.scroll_lock })
@@ -158,13 +158,13 @@ impl PdfCraftApp {
                 self.active = active;
             }
             if let Some(split) = last.split {
-                let find_id = |path: &str| {
+                let find_vid = |path: &str| {
                     self.views
                         .iter()
                         .find(|v| self.session.get(v.id).and_then(|d| d.path.as_deref()).map(absolute).as_deref() == Some(path))
-                        .map(|v| v.id)
+                        .map(|v| v.view_id)
                 };
-                if let (Some(left_id), Some(right_id)) = (find_id(&split.left), find_id(&split.right)) {
+                if let (Some(left_id), Some(right_id)) = (find_vid(&split.left), find_vid(&split.right)) {
                     self.split = Some(crate::SplitView {
                         left: left_id,
                         right: right_id,

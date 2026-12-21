@@ -306,11 +306,6 @@ impl FileWatch {
         self.bump(doc);
     }
 
-    /// The last recorded disk version for `doc`, so a duplicate tab starts with the same baseline.
-    pub(crate) fn stamp_for(&self, doc: DocId) -> Option<Stamp> {
-        self.basis.get(&doc).or_else(|| self.known.get(&doc)).copied()
-    }
-
     /// Whether the file at `path` is another version than the one `doc` came from: something
     /// else wrote it since the document was opened, reloaded or last saved (#2166). A file
     /// that is missing or can't be looked at, or a document whose version was never recorded,
@@ -335,12 +330,23 @@ impl FileWatch {
 }
 
 impl PdfCraftApp {
-    /// The documents to watch: every open one with a file, while the preference is on.
-    fn watched(&self) -> impl Iterator<Item = (DocId, &str, Option<Stamp>, u64)> {
-        self.views.iter().filter(|_| self.reload_changed_files).filter_map(|v| {
-            let path = self.session.get(v.id)?.path.as_deref()?;
-            Some((v.id, path, self.watch.known.get(&v.id).copied(), self.watch.epoch(v.id)))
-        })
+    /// The documents to watch: every open one with a file, once per `DocId`, while the preference is on.
+    fn watched(&self) -> Vec<(DocId, &str, Option<Stamp>, u64)> {
+        let mut seen = Vec::new();
+        let mut out = Vec::new();
+        if !self.reload_changed_files {
+            return out;
+        }
+        for v in &self.views {
+            if seen.contains(&v.id) {
+                continue;
+            }
+            if let Some(path) = self.session.get(v.id).and_then(|d| d.path.as_deref()) {
+                seen.push(v.id);
+                out.push((v.id, path, self.watch.known.get(&v.id).copied(), self.watch.epoch(v.id)));
+            }
+        }
+        out
     }
 
     /// Every frame: tell the watcher about files opened, closed or saved (without allocating
@@ -349,13 +355,15 @@ impl PdfCraftApp {
         if let Some(id) = self.watch.reload_request.take() {
             self.reload_from_disk(id);
         }
+        let watched = self.watched();
         let mut sent = self.watch.sent.iter();
-        let unchanged = self
-            .watched()
-            .all(|(doc, path, known, epoch)| sent.next().is_some_and(|w| w.doc == doc && w.path == path && w.known == known && w.epoch == epoch))
+        let unchanged = watched
+            .iter()
+            .all(|(doc, path, known, epoch)| sent.next().is_some_and(|w| w.doc == *doc && w.path == *path && w.known == *known && w.epoch == *epoch))
             && sent.next().is_none();
         if !unchanged {
-            let list: Vec<Watched> = self.watched().map(|(doc, path, known, epoch)| Watched { doc, path: path.to_owned(), known, epoch }).collect();
+            let list: Vec<Watched> =
+                watched.into_iter().map(|(doc, path, known, epoch)| Watched { doc, path: path.to_owned(), known, epoch }).collect();
             let open: Vec<DocId> = self.views.iter().map(|v| v.id).collect();
             self.watch.known.retain(|doc, _| open.contains(doc));
             self.watch.basis.retain(|doc, _| open.contains(doc));
@@ -423,8 +431,8 @@ impl PdfCraftApp {
             return;
         }
         self.watch.known.insert(c.doc, c.stamp);
-        if self.has_unsaved_work(i) {
-            if let Some(view) = self.views.get_mut(i) {
+        if (0..self.views.len()).any(|idx| self.views[idx].id == c.doc && self.has_unsaved_work(idx)) {
+            for view in self.views.iter_mut().filter(|v| v.id == c.doc) {
                 view.disk_changed = true;
             }
             return;
@@ -458,9 +466,7 @@ impl PdfCraftApp {
             Ok(()) => {
                 // Whatever was unsaved is gone, so there is nothing left to recover.
                 self.forget_recovery(id);
-                if let (Some(view), Some(doc)) = (self.views.get_mut(i), self.session.get(id)) {
-                    view.document_replaced(&doc.info);
-                }
+                self.sync_views_replaced(id);
                 // What the form's scripts said while it opened, as on opening.
                 let out = self.session.take_js_output(id);
                 self.handle_js(id, out);

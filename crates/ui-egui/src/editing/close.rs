@@ -4,9 +4,9 @@ use super::save::SaveTarget;
 /// What the user was doing when we asked whether to save.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CloseRequest {
-    /// Close this document's tab. By id, not tab index: tabs can close and shift while a save
-    /// panel is open.
-    Tab(pdfcraft_engine::DocId),
+    /// Close this tab. By `ViewId`, not tab index or `DocId`: tabs can close and shift while a
+    /// save panel is open, and multiple tabs can share one `DocId`.
+    Tab(crate::ViewId),
     /// Quit the application once every dirty document is resolved.
     Quit,
     /// File ▸ Close all: like Quit, but the application stays open.
@@ -14,22 +14,26 @@ pub enum CloseRequest {
 }
 
 impl PdfCraftApp {
-    /// Close a tab, asking first if it has unsaved changes.
+    /// Close a tab, asking first if closing it would lose unsaved work. When another tab shares
+    /// the same live document, only uncommitted typing in this tab asks first.
     pub fn request_close_tab(&mut self, index: usize) {
-        // Text typed into a field counts as an unsaved change.
-        if self.has_unsaved_work(index)
-            && let Some(id) = self.views.get(index).map(|v| v.id)
-        {
-            self.close_request = Some(CloseRequest::Tab(id));
+        let Some(view) = self.views.get(index) else { return };
+        let (view_id, doc_id) = (view.view_id, view.id);
+        let needs_prompt = self.view_has_unsaved_draft(index) || (self.has_unsaved_work(index) && !self.doc_is_shared(doc_id));
+        if needs_prompt {
+            self.close_request = Some(CloseRequest::Tab(view_id));
         } else {
             self.close_tab(index);
         }
     }
 
-    /// File ▸ Close all: clean documents close at once; each one with unsaved changes asks.
+    /// File ▸ Close all: close clean tabs and extra shared tabs without uncommitted typing first;
+    /// each remaining tab with unsaved work asks once.
     pub fn close_all(&mut self) {
         for i in (0..self.views.len()).rev() {
-            if !self.has_unsaved_work(i) {
+            let Some(doc_id) = self.views.get(i).map(|v| v.id) else { continue };
+            let can_close_now = !self.has_unsaved_work(i) || (!self.view_has_unsaved_draft(i) && self.doc_is_shared(doc_id));
+            if can_close_now {
                 self.close_tab(i);
             }
         }
@@ -43,17 +47,18 @@ impl PdfCraftApp {
         let Some((_, id)) = self.active_ids() else { return };
         match self.session.revert(id) {
             Ok(()) => {
-                if let Some(i) = self.active
-                    && let Some(d) = self.session.get(id)
-                {
-                    let view = &mut self.views[i];
-                    view.document_changed(&d.info);
-                    // Revert discards this source's uncommitted typing as well as model edits.
-                    // Otherwise a later Save could write a rejected draft back into the file.
-                    view.forms.focus = None;
-                    view.forms.committed = None;
-                    view.forms.unbaked.clear();
-                    view.pending_edit = None;
+                if let Some(d) = self.session.get(id) {
+                    let info = d.info.clone();
+                    for view in self.views.iter_mut().filter(|v| v.id == id) {
+                        view.document_changed(&info);
+                        // Revert discards uncommitted typing as well as model edits across every
+                        // tab sharing this document. Otherwise a later Save could write a
+                        // rejected draft back into the file.
+                        view.forms.focus = None;
+                        view.forms.committed = None;
+                        view.forms.unbaked.clear();
+                        view.pending_edit = None;
+                    }
                 }
                 self.notify_tr("Reverted to the last saved version");
             }
@@ -72,7 +77,7 @@ impl PdfCraftApp {
         // The next question (another dirty document) starts on Save again.
         self.save_prompt_button = Default::default();
         let index = match req {
-            CloseRequest::Tab(id) => match self.views.iter().position(|v| v.id == id) {
+            CloseRequest::Tab(vid) => match self.views.iter().position(|v| v.view_id == vid) {
                 Some(i) => i,
                 None => return, // already closed
             },
@@ -98,7 +103,7 @@ impl PdfCraftApp {
             None => {} // cancelled: nothing closes
             Some(false) => self.close_and_continue(ctx, index, req),
             Some(true) => {
-                let Some(id) = self.views.get(index).map(|v| v.id) else { return };
+                let Some(vid) = self.views.get(index).map(|v| v.view_id) else { return };
                 // Bring the document forward: what's typed in its form is committed and saved
                 // with it, and a field that rejects the value is shown where the user can fix it.
                 self.active = Some(index);
@@ -107,7 +112,7 @@ impl PdfCraftApp {
                 // document open.
                 let ctx = ctx.clone();
                 self.save_then(index, SaveTarget::InPlace, move |app| {
-                    if let Some(i) = app.views.iter().position(|v| v.id == id) {
+                    if let Some(i) = app.views.iter().position(|v| v.view_id == vid) {
                         app.close_and_continue(&ctx, i, req);
                     }
                 });

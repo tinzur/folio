@@ -77,7 +77,7 @@ mod widgets;
 
 use pdfcraft_engine::{DocId, Session};
 
-pub use canvas::{DocView, RasterMemory};
+pub use canvas::{DocView, RasterMemory, ViewId};
 
 /// The annotation tools in the top row on a fresh install: the handful a reader reaches for,
 /// with the full catalog one click away in the drawer.
@@ -304,11 +304,11 @@ pub enum SplitSide {
     Right,
 }
 
-/// Browser-style split view: two documents side by side, one divider, one focused pane.
+/// Browser-style split view: two views side by side, one divider, one focused pane.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SplitView {
-    pub left: DocId,
-    pub right: DocId,
+    pub left: ViewId,
+    pub right: ViewId,
     pub focus: SplitSide,
     /// Left pane share of the width, 0.2..=0.8.
     pub ratio: f32,

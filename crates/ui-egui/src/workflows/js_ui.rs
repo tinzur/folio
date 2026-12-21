@@ -145,11 +145,7 @@ impl PdfCraftApp {
         }
         match self.session.run_javascript(id, script, Some(field)) {
             Ok(o) => {
-                if let Some(i) = self.views.iter().position(|v| v.id == id)
-                    && let Some(info) = self.session.get(id).map(|d| d.info.clone())
-                {
-                    self.views[i].document_changed(&info);
-                }
+                self.sync_views_for_doc(id, false);
                 let out = JsOutput {
                     alerts: o.alerts,
                     console: o.console,
@@ -165,13 +161,11 @@ impl PdfCraftApp {
 
     /// Prepare a form ▸ detect fields from the page's blanks, lines and boxes.
     pub fn detect_fields(&mut self) {
-        let Some((i, id)) = self.active_ids() else { return };
+        let Some((_, id)) = self.active_ids() else { return };
         match self.session.auto_detect_fields(id, &[]) {
             Ok(names) if names.is_empty() => self.notify_tr("No form fields were detected"),
             Ok(names) => {
-                if let Some(info) = self.session.get(id).map(|d| d.info.clone()) {
-                    self.views[i].document_changed(&info);
-                }
+                self.sync_views_for_doc(id, false);
                 if names.len() == 1 {
                     self.notify_tr("Detected 1 form field");
                 } else {
@@ -184,7 +178,7 @@ impl PdfCraftApp {
 
     /// The console's Run: evaluate the input in the active document.
     pub fn run_console(&mut self) {
-        let Some((i, id)) = self.active_ids() else { return };
+        let Some((_, id)) = self.active_ids() else { return };
         let script = self.js_console.input.clone();
         if script.trim().is_empty() {
             return;
@@ -192,9 +186,7 @@ impl PdfCraftApp {
         self.js_console.log.push(format!("> {}", script.trim()));
         match self.session.run_javascript(id, &script, None) {
             Ok(o) => {
-                if let Some(info) = self.session.get(id).map(|d| d.info.clone()) {
-                    self.views[i].document_changed(&info);
-                }
+                self.sync_views_for_doc(id, false);
                 let (error, result) = (o.error.clone(), o.result.clone());
                 let out = JsOutput { alerts: o.alerts, console: o.console, requests: o.requests, errors: Vec::new(), doc_errors: Vec::new() };
                 self.handle_js(id, out);

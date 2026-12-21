@@ -346,9 +346,7 @@ impl PdfCraftApp {
             }
             PanelAction::Mark => match self.session.mark_differences(old, new) {
                 Ok(n) => {
-                    if let Some(info) = self.session.get(new).map(|d| d.info.clone()) {
-                        self.views[index].document_changed(&info);
-                    }
+                    self.sync_views_for_doc(new, false);
                     self.notify(if n == 1 {
                         tl!("Added 1 comment").to_string()
                     } else {

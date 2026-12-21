@@ -233,6 +233,7 @@ impl PdfCraftApp {
     /// another.
     pub fn split_with_copy(&mut self) {
         let Some((index, id)) = self.active_ids() else { return };
+        let Some(left_vid) = self.views.get(index).map(|v| v.view_id) else { return };
         let Some(doc) = self.session.get(id) else { return };
         let bytes = doc.bytes.clone();
         let name = doc.name.clone();
@@ -242,8 +243,10 @@ impl PdfCraftApp {
             self.notify("Could not make a second copy of this PDF");
             return;
         }
-        let Some((_, copy)) = self.active_ids() else { return };
-        self.split = Some(crate::SplitView { left: id, right: copy, focus: crate::SplitSide::Left, ratio: self.split_ratio, scroll_lock: false });
+        let Some((copy_index, _)) = self.active_ids() else { return };
+        let Some(copy_vid) = self.views.get(copy_index).map(|v| v.view_id) else { return };
+        self.split =
+            Some(crate::SplitView { left: left_vid, right: copy_vid, focus: crate::SplitSide::Left, ratio: self.split_ratio, scroll_lock: false });
         self.split_saved = None;
         self.active = Some(index);
         self.notify("Second copy opened; Save As gives it its own file");
@@ -251,13 +254,14 @@ impl PdfCraftApp {
 
     /// Put `right` beside the active document and make the active pane the focused one.
     pub fn start_split_with(&mut self, right: usize) {
-        let Some((left_index, left_id)) = self.active_ids() else { return };
-        let Some(right_id) = self.views.get(right).map(|v| v.id) else { return };
+        let Some((left_index, _)) = self.active_ids() else { return };
+        let Some(left_vid) = self.views.get(left_index).map(|v| v.view_id) else { return };
+        let Some(right_vid) = self.views.get(right).map(|v| v.view_id) else { return };
         if right == left_index {
             return;
         }
         self.split =
-            Some(crate::SplitView { left: left_id, right: right_id, focus: crate::SplitSide::Left, ratio: self.split_ratio, scroll_lock: false });
+            Some(crate::SplitView { left: left_vid, right: right_vid, focus: crate::SplitSide::Left, ratio: self.split_ratio, scroll_lock: false });
         self.split_saved = None;
         self.active = Some(left_index);
     }

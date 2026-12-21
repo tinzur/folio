@@ -109,8 +109,8 @@ impl PdfCraftApp {
             visible.push(old);
         }
         if let Some(split) = self.split {
-            for id in [split.left, split.right] {
-                if let Some(i) = self.views.iter().position(|v| v.id == id) {
+            for vid in [split.left, split.right] {
+                if let Some(i) = self.views.iter().position(|v| v.view_id == vid) {
                     visible.push(i);
                 }
             }

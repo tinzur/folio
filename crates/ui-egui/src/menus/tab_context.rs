@@ -2,8 +2,8 @@
 use pdfcraft_engine::DocId;
 
 pub(crate) enum Action {
-    Duplicate(DocId),
-    Close(DocId),
+    Duplicate(crate::ViewId),
+    Close(crate::ViewId),
     Reopen,
     Reveal(DocId),
 }
@@ -11,11 +11,11 @@ pub(crate) enum Action {
 impl crate::PdfCraftApp {
     pub(crate) fn tab_action(&mut self, action: Action) {
         match action {
-            Action::Duplicate(id) => {
-                self.duplicate_tab(id);
+            Action::Duplicate(vid) => {
+                self.duplicate_tab(vid);
             }
-            Action::Close(id) => {
-                if let Some(i) = self.views.iter().position(|v| v.id == id) {
+            Action::Close(vid) => {
+                if let Some(i) = self.views.iter().position(|v| v.view_id == vid) {
                     self.request_close_tab(i);
                 }
             }
@@ -167,14 +167,15 @@ mod tests {
         let mut app = crate::PdfCraftApp::new();
         app.open_bytes("first.pdf", Some("/tmp/first.pdf".into()), PDF.to_vec()).unwrap();
         let first = app.views[0].id;
+        let first_vid = app.views[0].view_id;
         app.open_bytes("second.pdf", None, PDF.to_vec()).unwrap();
         app.session.apply(first, pdfcraft_engine::Edit::InsertBlankPage { at: 0, width: 300.0, height: 400.0 }).unwrap();
-        app.tab_action(Action::Close(first));
+        app.tab_action(Action::Close(first_vid));
         assert_eq!(app.views.len(), 2);
         assert!(app.closed_tabs.is_empty());
         app.resolve_close(&egui::Context::default(), None);
         assert!(app.closed_tabs.is_empty());
-        app.tab_action(Action::Close(first));
+        app.tab_action(Action::Close(first_vid));
         app.resolve_close(&egui::Context::default(), Some(false));
         assert_eq!(app.views.len(), 1);
         assert_eq!(app.closed_tabs, ["/tmp/first.pdf"]);
@@ -287,7 +288,7 @@ mod tests {
     }
 
     #[test]
-    fn duplicating_a_clean_file_tab_inserts_beside_it_and_keeps_path_and_view() {
+    fn duplicating_a_tab_shares_the_live_document_and_keeps_views_independent() {
         let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let path = std::env::temp_dir().join(format!("pdfcraft-dup-{}-{nonce}.pdf", std::process::id()));
         let text = path.to_str().unwrap();
@@ -297,50 +298,63 @@ mod tests {
         app.open_path(text);
         app.open_bytes("other.pdf", None, PDF.to_vec()).unwrap();
         let src_id = app.views[0].id;
-        let other_id = app.views[1].id;
-        let src_stamp = app.watch.stamp_for(src_id);
+        let src_vid = app.views[0].view_id;
+        let other_vid = app.views[1].view_id;
         app.views[0].set_display(crate::canvas::PageLayout::TwoUp, false);
         app.views[0].set_zoom(1.5);
         app.views[0].rotation = 90;
-        app.tab_action(Action::Duplicate(src_id));
+        app.tab_action(Action::Duplicate(src_vid));
         assert_eq!(app.views.len(), 3);
-        let dup_id = app.views[1].id;
-        assert_ne!(dup_id, src_id);
-        assert_eq!(app.views[2].id, other_id, "duplicate sits right beside its source tab");
+        assert_eq!(app.session.docs().len(), 2, "no second copy of the PDF in memory");
+        assert_eq!(app.views[1].id, src_id, "shared live DocId");
+        assert_ne!(app.views[1].view_id, src_vid, "distinct tab ViewId");
+        assert_eq!(app.views[2].view_id, other_vid, "duplicate sits right beside its source tab");
         assert_eq!(app.active, Some(1), "the new duplicate tab is focused");
-        let dup_doc = app.session.get(dup_id).unwrap();
-        assert_eq!(dup_doc.path.as_deref(), Some(text));
-        assert!(!dup_doc.dirty);
-        assert_eq!(app.watch.stamp_for(dup_id), src_stamp, "watch baseline matches the source");
         assert_eq!(app.views[1].layout, crate::canvas::PageLayout::TwoUp);
         assert!(!app.views[1].continuous());
         assert_eq!(app.views[1].zoom, 1.5);
         assert_eq!(app.views[1].rotation, 90);
         assert!(app.views[1].back.is_empty());
         assert!(app.views[1].forward.is_empty());
-        // The two tabs have independent view state.
+        // Display state stays independent across shared tabs.
         app.views[1].rotation = 180;
         assert_eq!(app.views[0].rotation, 90);
+        // Edits in one tab immediately reflect in the shared document and refresh the other view.
+        let pages_before = app.views[0].page_count();
+        assert!(app.apply_edit(pdfcraft_engine::Edit::InsertBlankPage { at: 0, width: 300.0, height: 400.0 }));
+        assert_eq!(app.views[0].page_count(), pages_before + 1);
+        assert_eq!(app.views[1].page_count(), pages_before + 1);
+        assert!(app.session.get(src_id).unwrap().dirty);
+        // Closing one shared tab closes immediately without prompting or unloading the document.
+        app.tab_action(Action::Close(src_vid));
+        assert!(app.close_request.is_none());
+        assert_eq!(app.views.len(), 2);
+        assert!(app.session.get(src_id).is_some());
+        assert!(app.closed_tabs.is_empty(), "not added to closed history while still open");
+        // Closing the last tab for the dirty document prompts to save.
+        let last_vid = app.views[0].view_id;
+        app.tab_action(Action::Close(last_vid));
+        assert_eq!(app.close_request, Some(crate::CloseRequest::Tab(last_vid)));
         std::fs::remove_file(path).unwrap();
     }
 
     #[test]
-    fn duplicating_a_dirty_tab_opens_an_independent_unsaved_copy() {
+    fn shared_tabs_work_side_by_side_in_split_view_and_close_all_prompts_once() {
         let mut app = crate::PdfCraftApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("notes.pdf", Some("/tmp/notes.pdf".into()), PDF.to_vec()).unwrap();
-        let src_id = app.views[0].id;
-        let pages_before = app.session.get(src_id).unwrap().info.pages.len();
-        app.session.apply(src_id, pdfcraft_engine::Edit::InsertBlankPage { at: 0, width: 300.0, height: 400.0 }).unwrap();
-        assert!(app.session.get(src_id).unwrap().dirty);
-        app.tab_action(Action::Duplicate(src_id));
-        assert_eq!(app.views.len(), 2);
-        let dup_id = app.views[1].id;
-        let dup_doc = app.session.get(dup_id).unwrap();
-        assert_eq!(dup_doc.path, None, "unsaved edits are not linked to the original path");
-        assert!(!dup_doc.dirty);
-        assert_eq!(dup_doc.info.pages.len(), pages_before + 1, "the unsaved edit is preserved in the copy");
-        assert!(app.toast.is_some());
+        let src_vid = app.views[0].view_id;
+        let dup_vid = app.duplicate_tab(src_vid).unwrap();
+        assert_ne!(src_vid, dup_vid);
+        app.start_split_with(0);
+        let split = app.split.unwrap();
+        assert_eq!(split.left, dup_vid);
+        assert_eq!(split.right, src_vid);
+        // Edit once, both tabs are dirty via the single DocId.
+        assert!(app.apply_edit(pdfcraft_engine::Edit::InsertBlankPage { at: 0, width: 300.0, height: 400.0 }));
+        app.close_all();
+        assert_eq!(app.views.len(), 1, "extra shared tab closed silently");
+        assert_eq!(app.close_request, Some(crate::CloseRequest::All), "remaining tab asks once");
     }
 }
 
@@ -387,15 +401,17 @@ mod ui_tests {
         });
         h.run_steps(8);
         let first_id = h.state().views[0].id;
-        let second_id = h.state().views[1].id;
+        let first_vid = h.state().views[0].view_id;
+        let second_vid = h.state().views[1].view_id;
         h.get_by_role_and_label(egui::accesskit::Role::Tab, "first.pdf").click_secondary();
         h.run_steps(2);
         h.get_by_label("Duplicate Tab").click();
         h.run_steps(4);
         assert_eq!(h.state().views.len(), 3);
-        assert_eq!(h.state().views[0].id, first_id);
-        assert_eq!(h.state().views[2].id, second_id);
-        assert_ne!(h.state().views[1].id, first_id);
+        assert_eq!(h.state().views[0].view_id, first_vid);
+        assert_eq!(h.state().views[2].view_id, second_vid);
+        assert_eq!(h.state().views[1].id, first_id, "shared live DocId");
+        assert_ne!(h.state().views[1].view_id, first_vid, "distinct tab ViewId");
         assert_eq!(h.state().active, Some(1));
         assert_eq!(h.state().session.get(h.state().views[1].id).unwrap().name, "first.pdf");
     }

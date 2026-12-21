@@ -163,8 +163,10 @@ fn combine_and_compare_return_to_the_split_pair() {
     assert_eq!((restored.left, restored.right), (pair.left, pair.right));
 
     // Compare keeps the pair too; Close Compare returns to it.
-    let active = h.state().active_ids().unwrap().1;
-    h.state_mut().compare_old = Some(if active == pair.left { pair.right } else { pair.left });
+    let active = h.state().active.and_then(|i| h.state().views.get(i)).map(|v| v.view_id).unwrap();
+    let other_vid = if active == pair.left { pair.right } else { pair.left };
+    let other_doc = h.state().views.iter().find(|v| v.view_id == other_vid).unwrap().id;
+    h.state_mut().compare_old = Some(other_doc);
     h.state_mut().run_compare();
     h.run_steps(4);
     assert!(h.state().compare.is_some());
@@ -262,8 +264,8 @@ fn split_view_asks_which_pdf_and_a_third_pdf_returns_to_single_view() {
     h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref().is_some_and(|l| l.contains("a.pdf"))).click();
     h.run_steps(5);
     let split = h.state().split.expect("the chosen PDF is beside the active one");
-    assert_eq!(split.left, h.state().views[2].id, "active c.pdf stays on the left");
-    assert_eq!(split.right, h.state().views[0].id, "chosen a.pdf is on the right");
+    assert_eq!(split.left, h.state().views[2].view_id, "active c.pdf stays on the left");
+    assert_eq!(split.right, h.state().views[0].view_id, "chosen a.pdf is on the right");
 
     // Clicking a third document's tab while split shows it on its own, not in a third pane.
     h.get_by_role_and_label(egui::accesskit::Role::Tab, "b.pdf").click();
@@ -275,7 +277,7 @@ fn split_view_asks_which_pdf_and_a_third_pdf_returns_to_single_view() {
     h.get_by_role_and_label(egui::accesskit::Role::Tab, "a.pdf").click();
     h.run_steps(5);
     let split = h.state().split.expect("the split group returns");
-    assert_eq!((split.left, split.right), (h.state().views[2].id, h.state().views[0].id));
+    assert_eq!((split.left, split.right), (h.state().views[2].view_id, h.state().views[0].view_id));
     assert_eq!(split.focus, pdfcraft_ui_egui::SplitSide::Right);
 }
 
@@ -296,7 +298,8 @@ fn split_view_with_one_pdf_asks_to_open_another() {
     let split = h.state().split.expect("the copy is split beside the original");
     assert_eq!(h.state().views.len(), 2);
     assert_ne!(split.left, split.right);
-    assert!(h.state().session.get(split.right).unwrap().name.contains("(split)"));
+    let right_doc = h.state().views.iter().find(|v| v.view_id == split.right).unwrap().id;
+    assert!(h.state().session.get(right_doc).unwrap().name.contains("(split)"));
 }
 
 #[test]
@@ -344,7 +347,7 @@ fn split_view_shows_two_panes_focuses_a_clicked_pane_and_unsplits() {
     assert!(h.state_mut().execute("view.split"));
     h.run_steps(6);
     let split = h.state().split.expect("split view is on");
-    let (first, second) = (h.state().views[0].id, h.state().views[1].id);
+    let (first, second) = (h.state().views[0].view_id, h.state().views[1].view_id);
     assert_eq!((split.left, split.right), (second, first), "active document on the left, the other right");
     let left = h.state().views[1].viewport_rect();
     let right = h.state().views[0].viewport_rect();
@@ -867,7 +870,7 @@ fn a_link_prompt_above_a_save_prompt_owns_its_keys() {
         let mut h = harness(|app| {
             app.open_bytes("first.pdf", None, FIXTURE.to_vec()).unwrap();
             app.apply_edit(pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
-            app.close_request = Some(pdfcraft_ui_egui::CloseRequest::Tab(app.views[0].id));
+            app.close_request = Some(pdfcraft_ui_egui::CloseRequest::Tab(app.views[0].view_id));
         });
         h.run_steps(3);
         h.state_mut().pending_link =
@@ -1741,8 +1744,9 @@ fn cancelling_then_discarding_an_earlier_dirty_tab_preserves_the_selected_docume
     h.run_steps(3);
     h.get_by_label("middle.pdf").click();
     h.run_steps(3);
+    let first_vid = h.state().views[0].view_id;
     close_named_tab(&mut h, "first.pdf (edited)");
-    assert_eq!(h.state().close_request, Some(pdfcraft_ui_egui::CloseRequest::Tab(ids[0])));
+    assert_eq!(h.state().close_request, Some(pdfcraft_ui_egui::CloseRequest::Tab(first_vid)));
     h.get_by_label("Cancel").click();
     h.run_steps(3);
     assert_eq!(h.state().views.len(), 3);

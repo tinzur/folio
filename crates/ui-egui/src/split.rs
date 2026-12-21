@@ -20,11 +20,11 @@ pub(crate) fn restore(app: &mut PdfCraftApp) {
         app.split_saved = None;
         return;
     }
-    if !app.views.iter().any(|v| v.id == saved.left) || !app.views.iter().any(|v| v.id == saved.right) {
+    if !app.views.iter().any(|v| v.view_id == saved.left) || !app.views.iter().any(|v| v.view_id == saved.right) {
         app.split_saved = None;
         return;
     }
-    let Some((_, active)) = app.active_ids() else { return };
+    let Some(active) = app.active.and_then(|i| app.views.get(i)).map(|v| v.view_id) else { return };
     let mut split = saved;
     if active == split.left {
         split.focus = SplitSide::Left;
@@ -39,11 +39,11 @@ pub(crate) fn restore(app: &mut PdfCraftApp) {
 
 pub(crate) fn sync(app: &mut PdfCraftApp) {
     let Some(mut split) = app.split else { return };
-    if !app.views.iter().any(|v| v.id == split.left) || !app.views.iter().any(|v| v.id == split.right) {
+    if !app.views.iter().any(|v| v.view_id == split.left) || !app.views.iter().any(|v| v.view_id == split.right) {
         app.split = None;
         return;
     }
-    let Some((_, active)) = app.active_ids() else {
+    let Some(active) = app.active.and_then(|i| app.views.get(i)).map(|v| v.view_id) else {
         app.split_saved = Some(split);
         app.split = None;
         return;
@@ -54,33 +54,33 @@ pub(crate) fn sync(app: &mut PdfCraftApp) {
         split.focus = SplitSide::Right;
     } else {
         // A third document chosen: it shows alone, but the group is remembered so returning to
-        // either of its documents brings the split back.
+        // either of its views brings the split back.
         app.split_saved = Some(split);
         app.split = None;
         return;
     }
-    let focus_id = match split.focus {
+    let focus_vid = match split.focus {
         SplitSide::Left => split.left,
         SplitSide::Right => split.right,
     };
     app.split = Some(split);
-    app.active = app.views.iter().position(|v| v.id == focus_id);
+    app.active = app.views.iter().position(|v| v.view_id == focus_vid);
 }
 
 /// Draw the two pages and the draggable divider. Returns false when the split was left (a tab
 /// click chose a third document); the caller then draws the ordinary single view.
 pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
     let Some(mut split) = app.split else { return false };
-    let Some((_, active_id)) = app.active_ids() else {
+    let Some(active_vid) = app.active.and_then(|i| app.views.get(i)).map(|v| v.view_id) else {
         app.split_saved = Some(split);
         app.split = None;
         return false;
     };
-    // A tab chosen in the document row during this frame: if it is a split document focus that
+    // A tab chosen in the document row during this frame: if it is a split view focus that
     // side, otherwise leave split view before its old focused pane can overwrite the choice.
-    if active_id == split.left {
+    if active_vid == split.left {
         split.focus = SplitSide::Left;
-    } else if active_id == split.right {
+    } else if active_vid == split.right {
         split.focus = SplitSide::Right;
     } else {
         app.split_saved = Some(split);
@@ -121,11 +121,11 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
             split.focus = SplitSide::Right;
         }
     }
-    let focus_id = match split.focus {
+    let focus_vid = match split.focus {
         SplitSide::Left => split.left,
         SplitSide::Right => split.right,
     };
-    if let Some(index) = app.views.iter().position(|v| v.id == focus_id) {
+    if let Some(index) = app.views.iter().position(|v| v.view_id == focus_vid) {
         app.switch_active_view(index);
     }
     app.split = Some(split);
@@ -147,12 +147,12 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
         // One pane leads; the other follows its offset next frame (the same mechanism Compare
         // uses). The leader is the focused pane, or the pane under the pointer while scrolling.
         let focus = match split.focus {
-            SplitSide::Left => app.views.iter().position(|v| v.id == split.left),
-            SplitSide::Right => app.views.iter().position(|v| v.id == split.right),
+            SplitSide::Left => app.views.iter().position(|v| v.view_id == split.left),
+            SplitSide::Right => app.views.iter().position(|v| v.view_id == split.right),
         };
         let other = match split.focus {
-            SplitSide::Left => app.views.iter().position(|v| v.id == split.right),
-            SplitSide::Right => app.views.iter().position(|v| v.id == split.left),
+            SplitSide::Left => app.views.iter().position(|v| v.view_id == split.right),
+            SplitSide::Right => app.views.iter().position(|v| v.view_id == split.left),
         };
         if let (Some(focus), Some(other)) = (focus, other) {
             let offset = app.views[focus].last_scroll;
@@ -184,13 +184,13 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
 
     // The tab strip and the tool row read `active`: leave it on the focused pane.
     app.split = Some(split);
-    app.active = app.views.iter().position(|v| v.id == focus_id);
+    app.active = app.views.iter().position(|v| v.view_id == focus_vid);
     true
 }
 
-fn pane(app: &mut PdfCraftApp, ui: &mut egui::Ui, rect: Rect, side: SplitSide, id: pdfcraft_engine::DocId, focused: bool) {
-    let Some(index) = app.views.iter().position(|v| v.id == id) else { return };
-    let resp = ui.interact(rect, ui.scope_id().with(("split-focus", id.0)), Sense::click());
+fn pane(app: &mut PdfCraftApp, ui: &mut egui::Ui, rect: Rect, side: SplitSide, vid: crate::ViewId, focused: bool) {
+    let Some(index) = app.views.iter().position(|v| v.view_id == vid) else { return };
+    let resp = ui.interact(rect, ui.scope_id().with(("split-focus", vid.0)), Sense::click());
     if resp.clicked() {
         if let Some(mut split) = app.split {
             split.focus = side;
@@ -199,7 +199,7 @@ fn pane(app: &mut PdfCraftApp, ui: &mut egui::Ui, rect: Rect, side: SplitSide, i
         app.active = Some(index);
     }
     let t = Tokens::get(ui.ctx());
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(("split-pane", id.0)));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(("split-pane", vid.0)));
     child.set_clip_rect(rect);
     child.painter().rect_filled(rect, CornerRadius::ZERO, t.pasteboard);
     let saved_tool = app.quick_tool;

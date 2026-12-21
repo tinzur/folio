@@ -328,8 +328,8 @@ impl PdfCraftApp {
             "view.next_tab" => self.step_tab(true),
             "view.previous_tab" => self.step_tab(false),
             "view.duplicate_tab" => {
-                if let Some((_, id)) = self.active_ids() {
-                    self.duplicate_tab(id);
+                if let Some(vid) = active.and_then(|i| self.views.get(i)).map(|v| v.view_id) {
+                    self.duplicate_tab(vid);
                 }
             }
             "view.theme" => {

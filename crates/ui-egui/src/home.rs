@@ -414,7 +414,7 @@ fn recent_incognito_card(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens) {
 enum RecentAction {
     Open(String),
     OpenAs(String, &'static str),
-    Duplicate(pdfcraft_engine::DocId),
+    Duplicate(crate::ViewId),
     Remove(String),
     TogglePin(String),
 }
@@ -464,7 +464,7 @@ fn recent_grid_view(app: &PdfCraftApp, ui: &mut egui::Ui, t: &Tokens, action: &m
             widgets::row_text(ui, egui::pos2(rect.min.x + 8.0, rect.min.y + 120.0), pages, theme::regular(10.0), t.text_muted, card_w - 16.0);
 
             let item_resp = theme::hand(resp);
-            let open_id = app.tab_showing(&r.path).and_then(|i| app.views.get(i)).map(|v| v.id);
+            let open_id = app.tab_showing(&r.path).and_then(|i| app.views.get(i)).map(|v| v.view_id);
             egui::Popup::context_menu(&item_resp).id(item_resp.id.with("recent_ctx_grid")).show(|ui| {
                 if let Some(id) = open_id
                     && ui.button(tl!("Open in New Tab")).clicked()
@@ -537,7 +537,7 @@ fn recent_list_view(app: &PdfCraftApp, ui: &mut egui::Ui, t: &Tokens, action: &m
         widgets::row_text(ui, body.min + vec2(44.0, 16.0), r.name.as_str(), theme::medium(13.0), t.text, width);
         widgets::row_text(ui, body.min + vec2(44.0, 33.0), r.path.as_str(), theme::regular(10.8), t.text_faint, width);
         let item_resp = theme::hand(resp);
-        let open_id = app.tab_showing(&r.path).and_then(|i| app.views.get(i)).map(|v| v.id);
+        let open_id = app.tab_showing(&r.path).and_then(|i| app.views.get(i)).map(|v| v.view_id);
         egui::Popup::context_menu(&item_resp).id(item_resp.id.with("recent_ctx_list")).show(|ui| {
             if let Some(id) = open_id
                 && ui.button(tl!("Open in New Tab")).clicked()

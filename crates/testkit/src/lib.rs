@@ -133,6 +133,59 @@ pub fn stream_obj(dict: &str, data: impl AsRef<[u8]>) -> Vec<u8> {
     out
 }
 
+fn three_page_base() -> (Vec<u8>, usize) {
+    let base = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] >>")
+        .build();
+    let prev =
+        String::from_utf8_lossy(&base).rsplit("startxref\n").next().and_then(|t| t.lines().next()).and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);
+    (base, prev)
+}
+
+/// A 3-page PDF followed by an incremental update touching the catalog (adding `/Lang`) and page 1
+/// (adding `/Annots`). With `linked = false`, the update omits `/Prev`.
+pub fn update_without_prev(linked: bool) -> Vec<u8> {
+    let (mut out, prev) = three_page_base();
+    let cat_off = out.len();
+    out.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Lang (en) >>\nendobj\n");
+    let page_off = out.len();
+    out.extend_from_slice(b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Annots [] >>\nendobj\n");
+    let xref_off = out.len();
+    out.extend_from_slice(format!("xref\n1 1\n{cat_off:010} 00000 n \n3 1\n{page_off:010} 00000 n \n").as_bytes());
+    let prev_entry = if linked { format!(" /Prev {prev}") } else { String::new() };
+    out.extend_from_slice(format!("trailer\n<< /Size 6 /Root 1 0 R{prev_entry} >>\nstartxref\n{xref_off}\n%%EOF\n").as_bytes());
+    out
+}
+
+/// Same 3-page PDF with a hybrid incremental update (ISO 32000-2 §7.5.8.4): the classic trailer
+/// carries `/XRefStm` for page 1's update. With `linked = false`, it omits `/Prev`.
+pub fn hybrid_update_without_prev(linked: bool) -> Vec<u8> {
+    let (mut out, prev) = three_page_base();
+    let cat_off = out.len();
+    out.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Lang (en) >>\nendobj\n");
+    let page_off = out.len();
+    out.extend_from_slice(b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Annots [] >>\nendobj\n");
+    let xref_stm_off = out.len();
+    // Uncompressed /W [1 4 1] xref stream entry for object 3 (type 1, byte offset, gen 0).
+    let off_bytes = (page_off as u32).to_be_bytes();
+    let data = [1u8, off_bytes[0], off_bytes[1], off_bytes[2], off_bytes[3], 0];
+    let stm = stream_obj("/Type /XRef /Size 7 /W [1 4 1] /Index [3 1]", data);
+    out.extend_from_slice(b"6 0 obj\n");
+    out.extend_from_slice(&stm);
+    out.extend_from_slice(b"\nendobj\n");
+    let xref_off = out.len();
+    out.extend_from_slice(format!("xref\n1 1\n{cat_off:010} 00000 n \n6 1\n{xref_stm_off:010} 00000 n \n").as_bytes());
+    let prev_entry = if linked { format!(" /Prev {prev}") } else { String::new() };
+    out.extend_from_slice(
+        format!("trailer\n<< /Size 7 /Root 1 0 R /XRefStm {xref_stm_off}{prev_entry} >>\nstartxref\n{xref_off}\n%%EOF\n").as_bytes(),
+    );
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

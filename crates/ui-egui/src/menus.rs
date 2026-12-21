@@ -222,7 +222,7 @@ const SIGN: &[&str] = &[
     "sign.validate",
     "sign.panel",
 ];
-const WINDOW: &[&str] = &["view.next_tab", "view.previous_tab"];
+const WINDOW: &[&str] = &["view.duplicate_tab", "view.next_tab", "view.previous_tab"];
 const HELP: &[&str] = &["help.shortcuts", SEP, "help.telegram", "help.github", SEP, "help.about"];
 
 /// A registry shortcut as a craft-keymap chord: `command` is ⌘ (Ctrl elsewhere) and `mac_ctrl`

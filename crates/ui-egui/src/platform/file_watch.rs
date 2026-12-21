@@ -306,6 +306,11 @@ impl FileWatch {
         self.bump(doc);
     }
 
+    /// The last recorded disk version for `doc`, so a duplicate tab starts with the same baseline.
+    pub(crate) fn stamp_for(&self, doc: DocId) -> Option<Stamp> {
+        self.basis.get(&doc).or_else(|| self.known.get(&doc)).copied()
+    }
+
     /// Whether the file at `path` is another version than the one `doc` came from: something
     /// else wrote it since the document was opened, reloaded or last saved (#2166). A file
     /// that is missing or can't be looked at, or a document whose version was never recorded,

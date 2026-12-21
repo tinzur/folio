@@ -411,15 +411,15 @@ fn recent_incognito_card(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     });
 }
 
-fn recent_grid_view(
-    app: &PdfCraftApp,
-    ui: &mut egui::Ui,
-    t: &Tokens,
-    open: &mut Option<String>,
-    open_as: &mut Option<(String, &'static str)>,
-    remove: &mut Option<String>,
-    toggle_pin: &mut Option<String>,
-) {
+enum RecentAction {
+    Open(String),
+    OpenAs(String, &'static str),
+    Duplicate(pdfcraft_engine::DocId),
+    Remove(String),
+    TogglePin(String),
+}
+
+fn recent_grid_view(app: &PdfCraftApp, ui: &mut egui::Ui, t: &Tokens, action: &mut Option<RecentAction>) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
         for r in app.recent.iter().take(app.recent_limit) {
@@ -445,7 +445,7 @@ fn recent_grid_view(
                 icons::paint(ui, pin_rect.shrink(4.0), "pin", 12.0, if is_pinned { t.accent } else { t.icon });
                 let tip = if is_pinned { tl!("Unpin from Home") } else { tl!("Pin to Home") };
                 if pin_btn.on_hover_text(tip).clicked() {
-                    *toggle_pin = Some(r.path.clone());
+                    *action = Some(RecentAction::TogglePin(r.path.clone()));
                 }
 
                 let x_rect = Rect::from_center_size(rect.right_top() + vec2(-12.0, 12.0), vec2(20.0, 20.0));
@@ -455,7 +455,7 @@ fn recent_grid_view(
                 }
                 icons::paint(ui, x_rect.shrink(4.0), "x", 12.0, t.icon);
                 if x.on_hover_text(tl!("Remove from Recent")).clicked() {
-                    *remove = Some(r.path.clone());
+                    *action = Some(RecentAction::Remove(r.path.clone()));
                 }
             }
 
@@ -464,36 +464,35 @@ fn recent_grid_view(
             widgets::row_text(ui, egui::pos2(rect.min.x + 8.0, rect.min.y + 120.0), pages, theme::regular(10.0), t.text_muted, card_w - 16.0);
 
             let item_resp = theme::hand(resp);
+            let open_id = app.tab_showing(&r.path).and_then(|i| app.views.get(i)).map(|v| v.id);
             egui::Popup::context_menu(&item_resp).id(item_resp.id.with("recent_ctx_grid")).show(|ui| {
+                if let Some(id) = open_id
+                    && ui.button(tl!("Open in New Tab")).clicked()
+                {
+                    *action = Some(RecentAction::Duplicate(id));
+                    ui.close();
+                }
                 if ui.button(tl!("Open in Edit Mode")).clicked() {
-                    *open_as = Some((r.path.clone(), "edit"));
+                    *action = Some(RecentAction::OpenAs(r.path.clone(), "edit"));
                     ui.close();
                 }
                 if ui.button(tl!("Organize pages")).clicked() {
-                    *open_as = Some((r.path.clone(), "organize"));
+                    *action = Some(RecentAction::OpenAs(r.path.clone(), "organize"));
                     ui.close();
                 }
                 if ui.button(tl!("Fill & Sign")).clicked() {
-                    *open_as = Some((r.path.clone(), "fill_sign"));
+                    *action = Some(RecentAction::OpenAs(r.path.clone(), "fill_sign"));
                     ui.close();
                 }
             });
             if item_resp.on_hover_text(&r.path).clicked() {
-                *open = Some(r.path.clone());
+                *action = Some(RecentAction::Open(r.path.clone()));
             }
         }
     });
 }
 
-fn recent_list_view(
-    app: &PdfCraftApp,
-    ui: &mut egui::Ui,
-    t: &Tokens,
-    open: &mut Option<String>,
-    open_as: &mut Option<(String, &'static str)>,
-    remove: &mut Option<String>,
-    toggle_pin: &mut Option<String>,
-) {
+fn recent_list_view(app: &PdfCraftApp, ui: &mut egui::Ui, t: &Tokens, action: &mut Option<RecentAction>) {
     for r in app.recent.iter().take(app.recent_limit) {
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::click());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &r.name));
@@ -510,7 +509,7 @@ fn recent_list_view(
             icons::paint(ui, pin_rect.shrink(6.0), "pin", 16.0, if is_pinned { t.accent } else { t.icon });
             let tip = if is_pinned { tl!("Unpin from Home") } else { tl!("Pin to Home") };
             if pin_btn.on_hover_text(tip).clicked() {
-                *toggle_pin = Some(r.path.clone());
+                *action = Some(RecentAction::TogglePin(r.path.clone()));
             }
 
             let x_rect = Rect::from_center_size(rect.right_center() - vec2(26.0, 0.0), vec2(28.0, 28.0));
@@ -522,7 +521,7 @@ fn recent_list_view(
             }
             icons::paint(ui, x_rect.shrink(6.0), "x", 16.0, t.icon);
             if x.on_hover_text(tl!("Remove from Recent")).clicked() {
-                *remove = Some(r.path.clone());
+                *action = Some(RecentAction::Remove(r.path.clone()));
             }
         }
         let body = rect.translate(press.offset());
@@ -538,22 +537,29 @@ fn recent_list_view(
         widgets::row_text(ui, body.min + vec2(44.0, 16.0), r.name.as_str(), theme::medium(13.0), t.text, width);
         widgets::row_text(ui, body.min + vec2(44.0, 33.0), r.path.as_str(), theme::regular(10.8), t.text_faint, width);
         let item_resp = theme::hand(resp);
+        let open_id = app.tab_showing(&r.path).and_then(|i| app.views.get(i)).map(|v| v.id);
         egui::Popup::context_menu(&item_resp).id(item_resp.id.with("recent_ctx_list")).show(|ui| {
+            if let Some(id) = open_id
+                && ui.button(tl!("Open in New Tab")).clicked()
+            {
+                *action = Some(RecentAction::Duplicate(id));
+                ui.close();
+            }
             if ui.button(tl!("Open in Edit Mode")).clicked() {
-                *open_as = Some((r.path.clone(), "edit"));
+                *action = Some(RecentAction::OpenAs(r.path.clone(), "edit"));
                 ui.close();
             }
             if ui.button(tl!("Organize pages")).clicked() {
-                *open_as = Some((r.path.clone(), "organize"));
+                *action = Some(RecentAction::OpenAs(r.path.clone(), "organize"));
                 ui.close();
             }
             if ui.button(tl!("Fill & Sign")).clicked() {
-                *open_as = Some((r.path.clone(), "fill_sign"));
+                *action = Some(RecentAction::OpenAs(r.path.clone(), "fill_sign"));
                 ui.close();
             }
         });
         if item_resp.on_hover_text(&r.path).clicked() {
-            *open = Some(r.path.clone());
+            *action = Some(RecentAction::Open(r.path.clone()));
         }
     }
 }
@@ -594,26 +600,30 @@ fn recent(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens) {
         );
         return;
     }
-    let mut open = None;
-    let mut open_as = None;
-    let mut remove = None;
-    let mut toggle_pin = None;
+    let mut action = None;
     if app.recent_grid {
-        recent_grid_view(app, ui, t, &mut open, &mut open_as, &mut remove, &mut toggle_pin);
+        recent_grid_view(app, ui, t, &mut action);
     } else {
-        recent_list_view(app, ui, t, &mut open, &mut open_as, &mut remove, &mut toggle_pin);
+        recent_list_view(app, ui, t, &mut action);
     }
-    if let Some((p, tool)) = open_as {
-        app.pending_tool_on_open = Some(tool);
-        app.open_recent(&p);
-    } else if let Some(p) = open {
-        app.open_recent(&p);
-    }
-    if let Some(p) = remove {
-        app.recent.retain(|r| r.path != p);
-    }
-    if let Some(p) = toggle_pin {
-        app.toggle_pin_file(&p);
+    match action {
+        Some(RecentAction::Duplicate(id)) => {
+            app.duplicate_tab(id);
+        }
+        Some(RecentAction::OpenAs(p, tool)) => {
+            app.pending_tool_on_open = Some(tool);
+            app.open_recent(&p);
+        }
+        Some(RecentAction::Open(p)) => {
+            app.open_recent(&p);
+        }
+        Some(RecentAction::Remove(p)) => {
+            app.recent.retain(|r| r.path != p);
+        }
+        Some(RecentAction::TogglePin(p)) => {
+            app.toggle_pin_file(&p);
+        }
+        None => {}
     }
     if clear {
         app.execute("file.clear_recent");

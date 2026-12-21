@@ -327,6 +327,11 @@ impl PdfCraftApp {
             }
             "view.next_tab" => self.step_tab(true),
             "view.previous_tab" => self.step_tab(false),
+            "view.duplicate_tab" => {
+                if let Some((_, id)) = self.active_ids() {
+                    self.duplicate_tab(id);
+                }
+            }
             "view.theme" => {
                 let next = match self.theme_preference {
                     ThemePreference::System => ThemePreference::Light,

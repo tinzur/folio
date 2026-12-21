@@ -269,6 +269,10 @@ pub fn tab_strip(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                                 let id = app.views[i].id;
                                 let reveal = cfg!(not(target_arch = "wasm32")) && doc.path.is_some();
                                 response.context_menu(|ui| {
+                                    if ui.button(tl!("Duplicate Tab")).clicked() {
+                                        action = Some(crate::tab_context::Action::Duplicate(id));
+                                        ui.close();
+                                    }
                                     if ui.button(tl!("Close Tab")).clicked() {
                                         action = Some(crate::tab_context::Action::Close(id));
                                         ui.close();
@@ -453,6 +457,7 @@ fn open_button(app: &mut PdfCraftApp, ui: &mut egui::Ui, tab_h: f32) {
     let open_resp = widgets::ghost_button_sized(ui, "plus", tl!("Open"), tab_h).on_hover_text(tip);
     let mut open_file = None;
     let mut open_as_file = None;
+    let mut duplicate_id = None;
     let mut trigger_browse = false;
     egui::Popup::menu(&open_resp).id(open_resp.id.with("open_dropdown")).show(|ui| {
         ui.set_min_width(220.0);
@@ -468,7 +473,14 @@ fn open_button(app: &mut PdfCraftApp, ui: &mut egui::Ui, tab_h: f32) {
                 let item_btn = ui.add(
                     egui::Button::new(egui::RichText::new(name).font(theme::regular(12.0))).frame(false).wrap_mode(egui::TextWrapMode::Truncate),
                 );
+                let open_id = app.tab_showing(&r.path).and_then(|i| app.views.get(i)).map(|v| v.id);
                 egui::Popup::context_menu(&item_btn).id(item_btn.id.with("tab_recent_ctx")).show(|ui| {
+                    if let Some(id) = open_id
+                        && ui.button(tl!("Open in New Tab")).clicked()
+                    {
+                        duplicate_id = Some(id);
+                        ui.close();
+                    }
                     if ui.button(tl!("Open in Edit Mode")).clicked() {
                         open_as_file = Some((r.path.clone(), "edit"));
                         ui.close();
@@ -492,7 +504,9 @@ fn open_button(app: &mut PdfCraftApp, ui: &mut egui::Ui, tab_h: f32) {
     if trigger_browse {
         app.open_dialog();
     }
-    if let Some((path, tool)) = open_as_file {
+    if let Some(id) = duplicate_id {
+        app.duplicate_tab(id);
+    } else if let Some((path, tool)) = open_as_file {
         app.pending_tool_on_open = Some(tool);
         app.open_path(&path);
     } else if let Some(path) = open_file {

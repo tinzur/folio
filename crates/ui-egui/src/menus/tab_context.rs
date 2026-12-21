@@ -2,6 +2,7 @@
 use pdfcraft_engine::DocId;
 
 pub(crate) enum Action {
+    Duplicate(DocId),
     Close(DocId),
     Reopen,
     Reveal(DocId),
@@ -10,6 +11,9 @@ pub(crate) enum Action {
 impl crate::PdfCraftApp {
     pub(crate) fn tab_action(&mut self, action: Action) {
         match action {
+            Action::Duplicate(id) => {
+                self.duplicate_tab(id);
+            }
             Action::Close(id) => {
                 if let Some(i) = self.views.iter().position(|v| v.id == id) {
                     self.request_close_tab(i);
@@ -281,6 +285,63 @@ mod tests {
         assert_eq!(args[5], "org.freedesktop.FileManager1.ShowItems");
         assert_eq!(args[7], "string:");
     }
+
+    #[test]
+    fn duplicating_a_clean_file_tab_inserts_beside_it_and_keeps_path_and_view() {
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("pdfcraft-dup-{}-{nonce}.pdf", std::process::id()));
+        let text = path.to_str().unwrap();
+        std::fs::write(&path, PDF).unwrap();
+        let mut app = crate::PdfCraftApp::new();
+        app.set_option("language", "en").unwrap();
+        app.open_path(text);
+        app.open_bytes("other.pdf", None, PDF.to_vec()).unwrap();
+        let src_id = app.views[0].id;
+        let other_id = app.views[1].id;
+        let src_stamp = app.watch.stamp_for(src_id);
+        app.views[0].set_display(crate::canvas::PageLayout::TwoUp, false);
+        app.views[0].set_zoom(1.5);
+        app.views[0].rotation = 90;
+        app.tab_action(Action::Duplicate(src_id));
+        assert_eq!(app.views.len(), 3);
+        let dup_id = app.views[1].id;
+        assert_ne!(dup_id, src_id);
+        assert_eq!(app.views[2].id, other_id, "duplicate sits right beside its source tab");
+        assert_eq!(app.active, Some(1), "the new duplicate tab is focused");
+        let dup_doc = app.session.get(dup_id).unwrap();
+        assert_eq!(dup_doc.path.as_deref(), Some(text));
+        assert!(!dup_doc.dirty);
+        assert_eq!(app.watch.stamp_for(dup_id), src_stamp, "watch baseline matches the source");
+        assert_eq!(app.views[1].layout, crate::canvas::PageLayout::TwoUp);
+        assert!(!app.views[1].continuous());
+        assert_eq!(app.views[1].zoom, 1.5);
+        assert_eq!(app.views[1].rotation, 90);
+        assert!(app.views[1].back.is_empty());
+        assert!(app.views[1].forward.is_empty());
+        // The two tabs have independent view state.
+        app.views[1].rotation = 180;
+        assert_eq!(app.views[0].rotation, 90);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn duplicating_a_dirty_tab_opens_an_independent_unsaved_copy() {
+        let mut app = crate::PdfCraftApp::new();
+        app.set_option("language", "en").unwrap();
+        app.open_bytes("notes.pdf", Some("/tmp/notes.pdf".into()), PDF.to_vec()).unwrap();
+        let src_id = app.views[0].id;
+        let pages_before = app.session.get(src_id).unwrap().info.pages.len();
+        app.session.apply(src_id, pdfcraft_engine::Edit::InsertBlankPage { at: 0, width: 300.0, height: 400.0 }).unwrap();
+        assert!(app.session.get(src_id).unwrap().dirty);
+        app.tab_action(Action::Duplicate(src_id));
+        assert_eq!(app.views.len(), 2);
+        let dup_id = app.views[1].id;
+        let dup_doc = app.session.get(dup_id).unwrap();
+        assert_eq!(dup_doc.path, None, "unsaved edits are not linked to the original path");
+        assert!(!dup_doc.dirty);
+        assert_eq!(dup_doc.info.pages.len(), pages_before + 1, "the unsaved edit is preserved in the copy");
+        assert!(app.toast.is_some());
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -312,5 +373,30 @@ mod ui_tests {
         h.run_steps(3);
         assert_eq!(h.state().views.len(), 1);
         assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().name, "second.pdf");
+    }
+
+    #[test]
+    fn tab_context_menu_duplicates_target_tab_beside_it() {
+        let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_| {
+            let mut app = PdfCraftApp::new();
+            app.set_option("language", "en").unwrap();
+            for name in ["first.pdf", "second.pdf"] {
+                app.open_bytes(name, None, include_bytes!("../../tests/data/form.pdf").to_vec()).unwrap();
+            }
+            app
+        });
+        h.run_steps(8);
+        let first_id = h.state().views[0].id;
+        let second_id = h.state().views[1].id;
+        h.get_by_role_and_label(egui::accesskit::Role::Tab, "first.pdf").click_secondary();
+        h.run_steps(2);
+        h.get_by_label("Duplicate Tab").click();
+        h.run_steps(4);
+        assert_eq!(h.state().views.len(), 3);
+        assert_eq!(h.state().views[0].id, first_id);
+        assert_eq!(h.state().views[2].id, second_id);
+        assert_ne!(h.state().views[1].id, first_id);
+        assert_eq!(h.state().active, Some(1));
+        assert_eq!(h.state().session.get(h.state().views[1].id).unwrap().name, "first.pdf");
     }
 }

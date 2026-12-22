@@ -71,7 +71,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist/release
-          $ver = if ("${{ inputs.version }}") { "${{ inputs.version }}" } else { "20.0.1" }
+          $ver = if ("${{ inputs.version }}") { "${{ inputs.version }}" } else { "20.0.2" }
           $exePath = "dist/release/folio-$ver-windows-x86_64.exe"
           $zipPath = "dist/release/folio-$ver-windows-x86_64.zip"
           Copy-Item target/x86_64-pc-windows-msvc/release/pdfcraft.exe target/x86_64-pc-windows-msvc/release/folio.exe
@@ -109,7 +109,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist/release
-          $ver = if ("${{ inputs.version }}") { "${{ inputs.version }}" } else { "20.0.1" }
+          $ver = if ("${{ inputs.version }}") { "${{ inputs.version }}" } else { "20.0.2" }
           $exePath = "dist/release/folio-$ver-windows-arm64.exe"
           $zipPath = "dist/release/folio-$ver-windows-arm64.zip"
           Copy-Item target/aarch64-pc-windows-msvc/release/pdfcraft.exe target/aarch64-pc-windows-msvc/release/folio.exe
